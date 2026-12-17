@@ -13,3 +13,10 @@ frontend/dist/
 
 # Test/browser artifacts
 .playwright-mcp/
+
+node_modules/
+.env
+.env.*
+.venv/
+venv/
+__pycache__/
