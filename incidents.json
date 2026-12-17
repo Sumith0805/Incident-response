@@ -1,0 +1,199 @@
+[
+  {
+    "id": "INC-001",
+    "date": "2026-01-12",
+    "service": "orders-api",
+    "title": "Postgres refused new connections during lunch peak",
+    "error": "psycopg2.OperationalError: FATAL: sorry, too many clients already",
+    "cause": "Each of the 12 API pods opened its own pool of 20 connections (240 total) while Postgres max_connections was 200. The lunch traffic peak exhausted the limit.",
+    "fix": "Lowered the per-pod SQLAlchemy pool_size from 20 to 8 with max_overflow 2, then did a rolling restart of the API pods.",
+    "failed_attempts": [
+      "Restarted the Postgres primary: connections filled up again within 10 minutes and the restart caused 3 minutes of downtime."
+    ],
+    "tags": ["postgres", "database", "connection-pool"]
+  },
+  {
+    "id": "INC-002",
+    "date": "2026-02-03",
+    "service": "web-frontend",
+    "title": "Production build crashed with heap out of memory",
+    "error": "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory",
+    "cause": "The CI build of the Next.js app outgrew Node's default heap limit after a large icon library was added and imported in full.",
+    "fix": "Set NODE_OPTIONS=--max-old-space-size=4096 for the build step and changed the icon imports to per-icon imports.",
+    "failed_attempts": [
+      "Cleared the CI cache and re-ran the build: it failed again with the same error."
+    ],
+    "tags": ["nodejs", "build", "memory", "ci"]
+  },
+  {
+    "id": "INC-003",
+    "date": "2026-02-19",
+    "service": "payments-gateway",
+    "title": "Partner calls failing because TLS certificate expired",
+    "error": "SSL: CERTIFICATE_VERIFY_FAILED certificate has expired (_ssl.c:1006)",
+    "cause": "The certificate for api.payments.internal was renewed by hand last year and nobody was reminded before it expired.",
+    "fix": "Issued a new certificate, deployed it to the load balancer and moved the domain to cert-manager for automatic renewal.",
+    "failed_attempts": [
+      "Set verify=False in the HTTP client as a quick workaround: rejected in review because it disables security checks."
+    ],
+    "tags": ["tls", "certificate", "security"]
+  },
+  {
+    "id": "INC-004",
+    "date": "2026-03-07",
+    "service": "session-service",
+    "title": "Session service could not reach Redis after node upgrade",
+    "error": "redis.exceptions.ConnectionError: Error 111 connecting to redis:6379. Connection refused.",
+    "cause": "A Kubernetes node upgrade rescheduled the Redis pod, and the service was pointing at the old pod IP stored in a ConfigMap instead of the Service DNS name.",
+    "fix": "Changed REDIS_HOST to the Kubernetes Service name redis-master.cache.svc.cluster.local and redeployed.",
+    "failed_attempts": [
+      "Restarted the session-service pods: they still used the stale IP from the ConfigMap."
+    ],
+    "tags": ["redis", "kubernetes", "dns", "config"]
+  },
+  {
+    "id": "INC-005",
+    "date": "2026-03-21",
+    "service": "build-runner",
+    "title": "Docker builds failed: no space left on device",
+    "error": "failed to register layer: write /var/lib/docker/overlay2/...: no space left on device",
+    "cause": "Old images and dangling build cache filled the 100 GB disk on the self-hosted CI runner.",
+    "fix": "Ran docker system prune for images older than 7 days (docker image prune -a --filter until=168h) and added a nightly cleanup cron job.",
+    "failed_attempts": [
+      "Deleted files in /tmp: freed only 2 GB, not enough."
+    ],
+    "tags": ["docker", "disk", "ci"]
+  },
+  {
+    "id": "INC-006",
+    "date": "2026-04-09",
+    "service": "orders-api",
+    "title": "Too many clients again after the batch job was added",
+    "error": "sqlalchemy.exc.OperationalError: (psycopg2.OperationalError) FATAL: sorry, too many clients already",
+    "cause": "A new nightly batch job opened a fresh connection per row instead of reusing a pool, adding about 150 connections on top of the API pool.",
+    "fix": "Put PgBouncer in transaction mode in front of Postgres and pointed both the API and the batch job at it; the job was changed to reuse one session.",
+    "failed_attempts": [
+      "Raised max_connections from 200 to 500: Postgres ran low on memory and query latency doubled, so it was rolled back.",
+      "Restarted Postgres: same as INC-001, the problem came back within minutes."
+    ],
+    "tags": ["postgres", "database", "connection-pool", "pgbouncer"]
+  },
+  {
+    "id": "INC-007",
+    "date": "2026-04-28",
+    "service": "notification-worker",
+    "title": "Worker stuck in CrashLoopBackOff after deploy",
+    "error": "Back-off restarting failed container notification-worker in pod notification-worker-7d9f (CrashLoopBackOff). KeyError: 'SMTP_PASSWORD'",
+    "cause": "The new release read SMTP_PASSWORD, but the secret was only created in staging, not in production.",
+    "fix": "Created the missing Kubernetes secret in production and added a startup check that lists missing environment variables clearly.",
+    "failed_attempts": [
+      "Deleted the pod to force a restart: the new pod crashed the same way."
+    ],
+    "tags": ["kubernetes", "config", "secrets", "deploy"]
+  },
+  {
+    "id": "INC-008",
+    "date": "2026-05-15",
+    "service": "web-frontend",
+    "title": "Browser blocked API calls with a CORS error",
+    "error": "Access to fetch at 'https://api.shop.example/cart' from origin 'https://www.shop.example' has been blocked by CORS policy: No 'Access-Control-Allow-Origin' header is present",
+    "cause": "The new www subdomain was not added to the API's allowed origins list.",
+    "fix": "Added https://www.shop.example to CORS_ALLOWED_ORIGINS in the API config and redeployed.",
+    "failed_attempts": [
+      "Set the allowed origin to '*': requests with credentials (cookies) still failed, and it weakened security."
+    ],
+    "tags": ["cors", "frontend", "config"]
+  },
+  {
+    "id": "INC-009",
+    "date": "2026-06-02",
+    "service": "reports-service",
+    "title": "Nginx returning 504 for large report exports",
+    "error": "upstream timed out (110: Connection timed out) while reading response header from upstream, 504 Gateway Time-out",
+    "cause": "Large CSV exports took over 90 seconds while nginx proxy_read_timeout was 60 seconds.",
+    "fix": "Moved large exports to a background job that emails a download link; kept the timeout at 60 seconds.",
+    "failed_attempts": [
+      "Raised proxy_read_timeout to 600 seconds: worker connections piled up and other pages slowed down."
+    ],
+    "tags": ["nginx", "timeout", "performance"]
+  },
+  {
+    "id": "INC-010",
+    "date": "2026-06-24",
+    "service": "web-frontend",
+    "title": "Heap out of memory again in the build",
+    "error": "<--- Last few GCs ---> FATAL ERROR: Ineffective mark-compacts near heap limit Allocation failed - JavaScript heap out of memory",
+    "cause": "Source maps were turned on for production builds, which doubled memory use during bundling.",
+    "fix": "Turned off production source maps in CI (kept them for staging) and kept NODE_OPTIONS=--max-old-space-size=4096.",
+    "failed_attempts": [
+      "Raised the heap limit to 8192 MB: the CI runner only has 7 GB RAM, so the job was killed by the OOM killer instead."
+    ],
+    "tags": ["nodejs", "build", "memory", "ci"]
+  },
+  {
+    "id": "INC-011",
+    "date": "2026-07-11",
+    "service": "auth-service",
+    "title": "Deploy failed: Python module not found",
+    "error": "ModuleNotFoundError: No module named 'jwt'",
+    "cause": "requirements.txt listed 'jwt' (a different package) instead of 'PyJWT'; it worked locally only because PyJWT was installed globally.",
+    "fix": "Replaced 'jwt' with 'PyJWT==2.8.0' in requirements.txt and rebuilt the image from a clean virtual environment.",
+    "failed_attempts": [
+      "pip install jwt inside the running container: the import still failed because that package has a different API."
+    ],
+    "tags": ["python", "dependencies", "deploy"]
+  },
+  {
+    "id": "INC-012",
+    "date": "2026-08-05",
+    "service": "orders-api",
+    "title": "Too many clients during marketing campaign",
+    "error": "FATAL: remaining connection slots are reserved for non-replication superuser connections",
+    "cause": "Autoscaling added 20 extra API pods during the campaign, and the analytics team's dashboard connected directly to Postgres, bypassing PgBouncer.",
+    "fix": "Moved the analytics dashboard to the read replica through PgBouncer and capped the API autoscaler at 15 pods.",
+    "failed_attempts": [
+      "Killed idle connections with pg_terminate_backend: they reconnected within seconds.",
+      "Raised max_connections: rolled back for the same memory reason as INC-006."
+    ],
+    "tags": ["postgres", "database", "connection-pool", "pgbouncer", "autoscaling"]
+  },
+  {
+    "id": "INC-013",
+    "date": "2026-09-14",
+    "service": "status-page",
+    "title": "Webhook deliveries failing: certificate expired",
+    "error": "x509: certificate has expired or is not yet valid: current time 2026-09-14T08:02:11Z is after 2026-09-13T23:59:59Z",
+    "cause": "The status page used a separate certificate that was not added to cert-manager after INC-003.",
+    "fix": "Added the status-page domain to cert-manager and added an alert that fires 21 days before any certificate expires.",
+    "failed_attempts": [
+      "Restarted the webhook sender: the error is caused by the expired certificate, so restarting changed nothing."
+    ],
+    "tags": ["tls", "certificate", "security", "monitoring"]
+  },
+  {
+    "id": "INC-014",
+    "date": "2026-10-02",
+    "service": "search-indexer",
+    "title": "Indexer killed by the kernel OOM killer",
+    "error": "OOMKilled: container search-indexer exceeded memory limit 512Mi (exit code 137)",
+    "cause": "The indexer loaded a whole product export (1.2 GB JSON) into memory at once.",
+    "fix": "Switched to streaming the export with ijson in batches of 500 items; memory now stays under 300 MiB.",
+    "failed_attempts": [
+      "Raised the memory limit to 1Gi: it was still killed on the larger export."
+    ],
+    "tags": ["kubernetes", "memory", "python"]
+  },
+  {
+    "id": "INC-015",
+    "date": "2026-11-18",
+    "service": "billing-db",
+    "title": "Writes blocked by lock wait timeout during migration",
+    "error": "ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)",
+    "cause": "A schema migration added a column with a default value on a 40-million-row table during business hours, holding a lock that blocked writes.",
+    "fix": "Cancelled the migration, then re-ran it off-peak in steps: add a nullable column, backfill in batches, then set the default.",
+    "failed_attempts": [
+      "Increased lock_timeout so the migration could finish: writes were blocked even longer and checkout errors went up."
+    ],
+    "tags": ["postgres", "database", "migration", "locks"]
+  }
+]
